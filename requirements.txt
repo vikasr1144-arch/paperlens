@@ -1,0 +1,14 @@
+# Web server
+Flask>=3.0,<4.0
+gunicorn>=22.0,<24.0
+requests>=2.31,<3.0
+python-dotenv>=1.0,<2.0
+
+# Embeddings: FastEmbed runs the ONNX build of all-MiniLM-L6-v2 through
+# onnxruntime. No PyTorch or sentence-transformers means the app fits a 512 MB
+# Render instance.
+fastembed>=0.7,<1.0
+
+# Vector maths, cosine similarity and the TF-IDF fallback
+scikit-learn>=1.4,<2.0
+numpy>=1.26,<2.2
