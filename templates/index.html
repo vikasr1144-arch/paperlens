@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PaperLens | Academic Paper Discovery</title>
+  <meta name="description" content="Semantic search over live arXiv papers with automated metadata validation. A research tool for finding, saving and organising academic literature." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="/" class="brand" aria-label="PaperLens home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z" />
+            <path d="M8 7h8M8 11h5" />
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">PaperLens</span>
+          <span class="brand-tagline">Academic paper discovery and metadata validation</span>
+        </span>
+      </a>
+
+      <div class="header-actions">
+        <span id="engine-badge" class="engine-badge hidden">
+          <span class="engine-dot" aria-hidden="true"></span>
+          <span id="engine-label">Checking engine</span>
+        </span>
+        <div id="user-area" class="user-area">
+          <button id="btn-signin" type="button" class="button button-quiet">Sign in</button>
+          <div id="user-chip" class="user-chip hidden">
+            <span id="user-avatar" class="avatar">G</span>
+            <span id="user-name" class="user-name"></span>
+            <button id="btn-signout" type="button" class="icon-button" title="Sign out" aria-label="Sign out">×</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main">
+    <section class="workspace" aria-label="Paper search workspace">
+      <div class="workspace-row workspace-top">
+        <div class="mode-toggle" role="tablist" aria-label="Search mode">
+          <button type="button" data-mode="topic" class="mode-btn active">Research topic</button>
+          <button type="button" data-mode="abstract" class="mode-btn">Paste an abstract</button>
+        </div>
+        <span class="workspace-note">Live arXiv index</span>
+      </div>
+
+      <div class="search-row">
+        <textarea id="search-input" rows="2" maxlength="1000" placeholder="Search by topic, for example: graph neural networks for drug discovery"></textarea>
+        <button id="btn-search" type="button" class="button button-primary">
+          <svg id="search-icon" class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m20 20-3.5-3.5"></path>
+          </svg>
+          <span id="search-button-label">Search</span>
+        </button>
+      </div>
+
+      <div class="workspace-row workspace-bottom">
+        <div class="search-options">
+          <label class="check">
+            <input id="opt-s2" type="checkbox" />
+            <span>Search Semantic Scholar</span>
+          </label>
+          <label class="check">
+            <input id="opt-skipped" type="checkbox" />
+            <span>Include skipped papers</span>
+          </label>
+        </div>
+        <details class="preferences">
+          <summary>Research profile <span class="chevron" aria-hidden="true">›</span></summary>
+          <div class="preferences-panel">
+            <label for="profile-topic">Your research topic</label>
+            <div class="inline-form">
+              <input id="profile-topic" maxlength="500" placeholder="For example: trustworthy NLP and information retrieval" />
+              <button id="btn-save-topic" type="button" class="button button-secondary">Save</button>
+            </div>
+            <p>Saved papers and this topic refine future ranking: 80% query relevance, 20% profile relevance.</p>
+          </div>
+        </details>
+      </div>
+
+      <div class="example-row">
+        <span class="example-label">Examples</span>
+        <button type="button" class="example-chip" data-example="retrieval augmented generation">retrieval augmented generation</button>
+        <button type="button" class="example-chip" data-example="graph neural networks">graph neural networks</button>
+        <button type="button" class="example-chip" data-example="diffusion models for image synthesis">diffusion models</button>
+        <button type="button" class="example-chip" data-example="federated learning privacy">federated learning</button>
+      </div>
+    </section>
+
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button type="button" data-view="discover" class="view-tab active" role="tab">Discover <span id="count-results" class="tab-count">0</span></button>
+      <button type="button" data-view="library" class="view-tab" role="tab">Saved Library <span id="count-library" class="tab-count">0</span></button>
+      <button type="button" data-view="history" class="view-tab" role="tab">History</button>
+    </nav>
+
+    <section id="view-discover" class="view-panel">
+      <div id="search-meta" class="search-meta hidden"></div>
+      <div id="results" class="results-list"></div>
+      <div id="empty-state" class="empty-state">
+        <span class="empty-kicker">Academic index</span>
+        <h2>Search the literature</h2>
+        <p>Enter a research topic or paste an abstract. PaperLens retrieves live papers, ranks them by semantic similarity and checks their metadata before presenting them.</p>
+      </div>
+    </section>
+
+    <section id="view-library" class="view-panel hidden">
+      <div class="library-toolbar">
+        <input id="library-filter" class="field-input library-filter" placeholder="Filter by title, author or tag" />
+        <div id="tag-chips" class="tag-chips"></div>
+      </div>
+      <div id="library-list" class="library-list"></div>
+      <div id="library-empty" class="empty-state empty-state-compact">No saved papers yet. Use Save Paper on any result to build your library.</div>
+    </section>
+
+    <section id="view-history" class="view-panel hidden">
+      <div class="history-grid">
+        <div class="history-panel">
+          <h2 class="panel-title">Recent searches</h2>
+          <div id="history-searches"></div>
+        </div>
+        <div class="history-panel">
+          <h2 class="panel-title">Feedback summary</h2>
+          <div id="history-summary" class="history-stats"></div>
+          <div id="history-feedback" class="history-feedback"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>PaperLens</span>
+      <span>Metadata from arXiv and Semantic Scholar. Built with Flask and FastEmbed.</span>
+    </div>
+  </footer>
+
+  <div id="auth-modal" class="modal-backdrop hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <div class="modal-header">
+        <div>
+          <h2 id="auth-title">Account</h2>
+          <p>Guest mode works too. No signup required.</p>
+        </div>
+        <button id="btn-close-auth" type="button" class="icon-button" aria-label="Close">×</button>
+      </div>
+      <div class="auth-tabs">
+        <button type="button" data-auth-mode="login" class="auth-mode active">Sign in</button>
+        <button type="button" data-auth-mode="register" class="auth-mode">Register</button>
+      </div>
+      <form id="auth-form" class="auth-form">
+        <label for="auth-username">Username</label>
+        <input id="auth-username" autocomplete="username" placeholder="Your username" />
+        <label for="auth-password">Password</label>
+        <input id="auth-password" type="password" autocomplete="current-password" placeholder="At least 6 characters" />
+        <p id="auth-error" class="form-error hidden"></p>
+        <button type="submit" id="auth-submit" class="button button-primary button-full">Sign in</button>
+      </form>
+      <p class="modal-divider">or</p>
+      <button id="btn-guest" type="button" class="button button-secondary button-full">Continue as guest</button>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/static/js/app.js" defer></script>
+</body>
+</html>
