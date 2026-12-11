@@ -173,6 +173,8 @@ async function doSearch() {
         query,
         mode: state.mode,
         use_semantic_scholar: el('opt-s2').checked,
+        use_openalex: el('opt-openalex').checked,
+        use_crossref: el('opt-crossref').checked,
         include_skipped: el('opt-skipped').checked,
       }),
     });
@@ -201,11 +203,14 @@ async function doSearch() {
 function renderMeta() {
   const meta = state.meta;
   if (!meta) return;
-  const sources = Object.entries(meta.sources || {}).map(([name, count]) => `${name}: ${count}`).join(', ');
+  const sourceOrder = ['arXiv', 'Semantic Scholar', 'OpenAlex', 'Crossref'];
+  const sources = sourceOrder
+    .map((name) => `${name}: ${Number((meta.sources || {})[name] || 0)}`)
+    .join(' · ');
   const backendLabel = meta.backend === 'fastembed' ? 'FastEmbed' : 'TF-IDF';
   const items = [
     `<span class="meta-item">${meta.fetched} fetched, ${meta.returned} ranked</span>`,
-    `<span class="meta-item">${escapeHtml(sources || 'no sources')}</span>`,
+    `<span class="meta-item meta-sources">${escapeHtml(sources)}</span>`,
     `<span class="meta-item">${backendLabel} in ${meta.elapsed_ms} ms</span>`,
   ];
   for (const warning of meta.warnings || []) {
@@ -213,6 +218,20 @@ function renderMeta() {
   }
   el('search-meta').innerHTML = items.join('');
   el('search-meta').classList.remove('hidden');
+}
+
+function sourceClass(source) {
+  const slug = String(source || 'unknown')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return `source-${slug || 'unknown'}`;
+}
+
+function metricText(value, formatter) {
+  if (value === null || value === undefined || value === '') return 'N/A';
+  const number = Number(value);
+  return Number.isFinite(number) ? formatter(number) : 'N/A';
 }
 
 function validationHtml(validation) {
@@ -240,6 +259,9 @@ function cardHtml(paper, index, options = {}) {
   const skipped = feedback.action === 'skip';
   const saved = feedback.action === 'save';
   const pdf = paper.pdf_url || paper.url;
+  const fullUrl = paper.url || paper.pdf_url || '';
+  const citations = metricText(paper.citation_count, (value) => value.toLocaleString());
+  const hIndex = metricText(paper.lead_author_h_index, (value) => value.toLocaleString());
   const actions = isLibrary
     ? '<button type="button" class="action-btn" data-act="remove">Remove from library</button>'
     : `<button type="button" class="action-btn save-action ${saved ? 'is-active' : ''}" data-act="save">${saved ? '★ Saved' : '☆ Save Paper'}</button>
@@ -267,10 +289,12 @@ function cardHtml(paper, index, options = {}) {
       </div>
       <p class="paper-authors">${authorsLine(paper.authors)}</p>
       <p class="paper-meta">
-        <span class="source-label">${escapeHtml(paper.source)}</span>
+        <span class="source-badge ${sourceClass(paper.source)}">Source: ${escapeHtml(paper.source || 'Unknown')}</span>
         <span>${escapeHtml(paper.year || 'Year unavailable')}</span>
         ${paper.category ? `<span>${escapeHtml(paper.category)}</span>` : ''}
-        ${paper.citation_count != null ? `<span>${Number(paper.citation_count).toLocaleString()} citations</span>` : ''}
+        <span class="meta-metric">Citations: ${escapeHtml(citations)}</span>
+        <span class="meta-metric">Lead Author h-index: ${escapeHtml(hIndex)}</span>
+        ${fullUrl ? `<span class="meta-url"><a class="paper-url" href="${escapeHtml(fullUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(fullUrl)}</a></span>` : ''}
       </p>
       <div class="score-track"><span style="width:${Math.max(2, Math.min(100, score))}%"></span></div>
       <div class="paper-flags">
@@ -297,7 +321,7 @@ function renderResults() {
   if (state.results.length === 0) {
     el('empty-state').innerHTML = `<span class="empty-kicker">No matches</span>
       <h2>No papers found for this search</h2>
-      <p>Try a broader topic, use different terms, or enable Semantic Scholar as a second source.</p>`;
+      <p>Try a broader topic, use different terms, or enable additional sources.</p>`;
     el('empty-state').classList.remove('hidden');
   }
 }

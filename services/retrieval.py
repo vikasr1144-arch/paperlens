@@ -1,10 +1,11 @@
-"""Live paper retrieval from arXiv and (optionally) Semantic Scholar."""
+"""Live paper retrieval from arXiv, Semantic Scholar, OpenAlex and Crossref."""
 
 from __future__ import annotations
 
 import logging
 import re
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
 
 import requests
@@ -16,6 +17,11 @@ logger = logging.getLogger(__name__)
 
 ATOM = "{http://www.w3.org/2005/Atom}"
 ARXIV_NS = "{http://arxiv.org/schemas/atom}"
+
+# Canonical display order used by source badges, counts and duplicate handling.
+SOURCE_ORDER = ("arXiv", "Semantic Scholar", "OpenAlex", "Crossref")
+_SOURCE_PRIORITY = {name: index for index, name in enumerate(SOURCE_ORDER)}
+_ARXIV_ID = re.compile(r"^(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})$", re.IGNORECASE)
 
 
 def _get(url: str, params: dict | None = None, headers: dict | None = None, safe: str = "") -> requests.Response:
@@ -31,6 +37,21 @@ def _get(url: str, params: dict | None = None, headers: dict | None = None, safe
     )
     response.raise_for_status()
     return response
+
+
+def _as_int(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalise_doi(value) -> str | None:
+    if not value:
+        return None
+    doi = str(value).strip()
+    doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi, flags=re.IGNORECASE)
+    return doi or None
 
 
 def build_arxiv_query(query: str) -> str:
@@ -55,7 +76,7 @@ def parse_arxiv_feed(xml_text: str) -> list[dict]:
             continue
         arxiv_id = raw_url.rsplit("/abs/", 1)[-1] if "/abs/" in raw_url else raw_url.rsplit("/", 1)[-1]
         arxiv_id = re.sub(r"v\d+$", "", arxiv_id)
-        if not re.match(r"^(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})$", arxiv_id, re.IGNORECASE):
+        if not _ARXIV_ID.match(arxiv_id):
             continue  # skip malformed identifiers
 
         published = _entry_text(entry, f"{ATOM}published")
@@ -93,6 +114,8 @@ def parse_arxiv_feed(xml_text: str) -> list[dict]:
                 "arxiv_id": arxiv_id,
                 "category": category or None,
                 "citation_count": None,
+                # arXiv's Atom feed does not expose citation counts or author h-index.
+                "lead_author_h_index": None,
                 "raw_json": ET.tostring(entry, encoding="unicode"),
             }
         )
@@ -130,7 +153,8 @@ def fetch_semantic_scholar(query: str, limit: int | None = None) -> list[dict]:
                 [
                     "title",
                     "abstract",
-                    "authors",
+                    "authors.name",
+                    "authors.hIndex",
                     "year",
                     "externalIds",
                     "url",
@@ -145,7 +169,7 @@ def fetch_semantic_scholar(query: str, limit: int | None = None) -> list[dict]:
     )
     payload = response.json()
     papers = []
-    for item in payload.get("data", []):
+    for item in payload.get("data") or []:
         paper_id = item.get("paperId")
         if not paper_id:
             continue
@@ -153,18 +177,16 @@ def fetch_semantic_scholar(query: str, limit: int | None = None) -> list[dict]:
         arxiv_id = ids.get("ArXiv") or None
         if arxiv_id:
             arxiv_id = re.sub(r"v\d+$", "", arxiv_id)
-            if not re.match(r"^(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})$", arxiv_id, re.IGNORECASE):
+            if not _ARXIV_ID.match(arxiv_id):
                 arxiv_id = None
-        year = item.get("year")
-        try:
-            year = int(year) if year else None
-        except (TypeError, ValueError):
-            year = None
+        year = _as_int(item.get("year"))
+        authors_raw = item.get("authors") or []
         authors = [
             clean_text(author.get("name", ""))
-            for author in (item.get("authors") or [])
+            for author in authors_raw
             if author.get("name")
         ]
+        lead_h_index = _as_int(authors_raw[0].get("hIndex")) if authors_raw else None
         pdf_url = (item.get("openAccessPdf") or {}).get("url")
         url = item.get("url") or (
             f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else "https://www.semanticscholar.org/"
@@ -179,52 +201,309 @@ def fetch_semantic_scholar(query: str, limit: int | None = None) -> list[dict]:
                 "source": "Semantic Scholar",
                 "url": url,
                 "pdf_url": pdf_url,
-                "doi": ids.get("DOI"),
+                "doi": _normalise_doi(ids.get("DOI")),
                 "arxiv_id": arxiv_id,
                 "category": clean_text(item.get("venue")) or None,
-                "citation_count": item.get("citationCount"),
+                "citation_count": _as_int(item.get("citationCount")),
+                "lead_author_h_index": lead_h_index,
                 "raw_json": item,
             }
         )
-    return papers
+    return papers[:limit]
+
+
+def _openalex_abstract(inverted_index) -> str:
+    """Rebuild plain text from OpenAlex's word -> positions representation."""
+    if not isinstance(inverted_index, dict):
+        return ""
+    positioned: list[tuple[int, str]] = []
+    for word, positions in inverted_index.items():
+        if not isinstance(positions, list):
+            continue
+        for position in positions:
+            if isinstance(position, int):
+                positioned.append((position, str(word)))
+    positioned.sort(key=lambda item: item[0])
+    return clean_text(" ".join(word for _, word in positioned))
+
+
+def _openalex_author_h_index(author_ids: list[str]) -> dict[str, int]:
+    """Batch lookup for lead-author h-index values (one request per search)."""
+    if not author_ids:
+        return {}
+    params = {
+        "filter": f"id:{'|'.join(author_ids)}",
+        "per-page": len(author_ids),
+        "mailto": Config.CONTACT_EMAIL,
+    }
+    if Config.OPENALEX_API_KEY:
+        params["api_key"] = Config.OPENALEX_API_KEY
+    response = _get(Config.OPENALEX_AUTHORS_API_URL, params=params)
+    payload = response.json()
+    h_indexes: dict[str, int] = {}
+    for author in payload.get("results") or []:
+        author_id = str(author.get("id") or "").rsplit("/", 1)[-1]
+        h_index = _as_int((author.get("summary_stats") or {}).get("h_index"))
+        if author_id and h_index is not None:
+            h_indexes[author_id] = h_index
+    return h_indexes
+
+
+def fetch_openalex(query: str, limit: int | None = None) -> list[dict]:
+    limit = limit or Config.OPENALEX_MAX_RESULTS
+    params = {
+        "search": query,
+        "per-page": limit,
+        "mailto": Config.CONTACT_EMAIL,
+    }
+    if Config.OPENALEX_API_KEY:
+        params["api_key"] = Config.OPENALEX_API_KEY
+    response = _get(Config.OPENALEX_API_URL, params=params)
+    payload = response.json()
+
+    papers = []
+    lead_author_by_external: dict[str, str] = {}
+    for work in payload.get("results") or []:
+        work_id = str(work.get("id") or "").rsplit("/", 1)[-1]
+        title = clean_text(work.get("title") or work.get("display_name"))
+        if not work_id or not title:
+            continue
+
+        authorships = work.get("authorships") or []
+        authors = [
+            clean_text(
+                (authorship.get("author") or {}).get("display_name")
+                or authorship.get("raw_author_name")
+            )
+            for authorship in authorships
+        ]
+        authors = [name for name in authors if name]
+
+        lead_author_id = None
+        if authorships:
+            lead_author_id = str(
+                (authorships[0].get("author") or {}).get("id") or ""
+            ).rsplit("/", 1)[-1] or None
+
+        doi = _normalise_doi(work.get("doi"))
+        primary = work.get("primary_location") or {}
+        best_oa = work.get("best_oa_location") or {}
+        landing_page = primary.get("landing_page_url") or best_oa.get("landing_page_url")
+        url = (
+            f"https://doi.org/{doi}"
+            if doi
+            else landing_page or str(work.get("id") or "https://openalex.org/")
+        )
+        pdf_url = primary.get("pdf_url") or best_oa.get("pdf_url")
+        source = primary.get("source") or {}
+        category = clean_text(
+            (work.get("primary_topic") or {}).get("display_name")
+            or source.get("display_name")
+        )
+        external_id = f"openalex:{work_id}"
+        papers.append(
+            {
+                "external_id": external_id,
+                "title": title,
+                "authors": authors,
+                "abstract": _openalex_abstract(work.get("abstract_inverted_index")),
+                "year": _as_int(work.get("publication_year")),
+                "source": "OpenAlex",
+                "url": url,
+                "pdf_url": pdf_url,
+                "doi": doi,
+                "arxiv_id": None,
+                "category": category or None,
+                "citation_count": _as_int(work.get("cited_by_count")),
+                "lead_author_h_index": None,
+                "raw_json": work,
+            }
+        )
+        if lead_author_id:
+            lead_author_by_external[external_id] = lead_author_id
+
+    if lead_author_by_external:
+        try:
+            h_indexes = _openalex_author_h_index(
+                sorted(set(lead_author_by_external.values()))
+            )
+        except Exception:  # noqa: BLE001 - h-index lookup is an enrichment
+            logger.warning("OpenAlex lead-author h-index lookup failed", exc_info=True)
+            h_indexes = {}
+        for paper in papers:
+            author_id = lead_author_by_external.get(paper["external_id"])
+            if author_id:
+                paper["lead_author_h_index"] = h_indexes.get(author_id)
+
+    return papers[:limit]
+
+
+def fetch_crossref(query: str, limit: int | None = None) -> list[dict]:
+    limit = limit or Config.CROSSREF_MAX_RESULTS
+    response = _get(
+        Config.CROSSREF_API_URL,
+        params={
+            "query.bibliographic": query,
+            "rows": limit,
+            # Keep scholarly works and preprints; exclude figures, components,
+            # datasets and peer-review records that otherwise dominate matches.
+            "filter": (
+                "type:journal-article,type:proceedings-article,"
+                "type:posted-content,type:book-chapter,type:book,"
+                "type:report,type:dissertation"
+            ),
+            "select": (
+                "DOI,title,author,issued,abstract,is-referenced-by-count,"
+                "type,URL,container-title,link"
+            ),
+            "mailto": Config.CONTACT_EMAIL,
+        },
+    )
+    payload = response.json()
+    items = (payload.get("message") or {}).get("items") or []
+
+    papers = []
+    for item in items:
+        doi = _normalise_doi(item.get("DOI"))
+        if not doi:
+            continue  # without a DOI there is no stable identifier or link
+        raw_title = item.get("title")
+        if isinstance(raw_title, list):
+            raw_title = raw_title[0] if raw_title else ""
+        title = clean_text(raw_title)
+        if not title:
+            continue
+
+        authors = []
+        for author in item.get("author") or []:
+            name = " ".join(
+                part for part in (author.get("given"), author.get("family")) if part
+            ).strip()
+            if not name:
+                name = clean_text(author.get("name"))
+            if name:
+                authors.append(name)
+
+        date_parts = (item.get("issued") or {}).get("date-parts") or []
+        year = _as_int(date_parts[0][0]) if date_parts and date_parts[0] else None
+
+        pdf_url = None
+        for link in item.get("link") or []:
+            if str(link.get("content-type") or "").lower() == "application/pdf":
+                pdf_url = link.get("URL")
+                break
+
+        raw_container = item.get("container-title")
+        if isinstance(raw_container, list):
+            raw_container = raw_container[0] if raw_container else ""
+        category = clean_text(raw_container)
+
+        papers.append(
+            {
+                "external_id": f"crossref:{doi.lower()}",
+                "title": title,
+                "authors": authors,
+                "abstract": clean_text(item.get("abstract")),
+                "year": year,
+                "source": "Crossref",
+                "url": f"https://doi.org/{doi}",
+                "pdf_url": pdf_url,
+                "doi": doi,
+                "arxiv_id": None,
+                "category": category or None,
+                "citation_count": _as_int(item.get("is-referenced-by-count")),
+                # Crossref does not publish author h-index values.
+                "lead_author_h_index": None,
+                "raw_json": item,
+            }
+        )
+    return papers[:limit]
 
 
 def deduplicate(papers: list[dict]) -> list[dict]:
-    """Prefer arXiv records when the same paper appears in both sources."""
+    """Keep one record per paper, preferring arXiv, then Semantic Scholar, OpenAlex, Crossref."""
     seen_ids: set[str] = set()
     seen_titles: set[str] = set()
-    ordered = sorted(papers, key=lambda paper: 0 if paper["source"] == "arXiv" else 1)
+    seen_dois: set[str] = set()
+    ordered = sorted(
+        papers, key=lambda paper: _SOURCE_PRIORITY.get(paper.get("source"), len(SOURCE_ORDER))
+    )
     unique = []
     for paper in ordered:
         key = paper["external_id"]
         title_key = normalise_title(paper["title"])
-        if key in seen_ids or (title_key and title_key in seen_titles):
+        doi_key = (paper.get("doi") or "").strip().lower()
+        if (
+            key in seen_ids
+            or (title_key and title_key in seen_titles)
+            or (doi_key and doi_key in seen_dois)
+        ):
             continue
         seen_ids.add(key)
         if title_key:
             seen_titles.add(title_key)
+        if doi_key:
+            seen_dois.add(doi_key)
         unique.append(paper)
     return unique
 
 
-def fetch_papers(query: str, use_semantic_scholar: bool = False) -> tuple[list[dict], list[str]]:
-    """Return (papers, warnings); a failing source never breaks the other one."""
+def _failure_reason(exc: Exception) -> str:
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status:
+        return f"HTTP {status}"
+    message = str(exc).strip()
+    return message[:160] if message else exc.__class__.__name__
+
+
+def _failure_warning(source: str, exc: Exception) -> str:
+    reason = _failure_reason(exc)
+    if source == "Semantic Scholar":
+        return (
+            f"Semantic Scholar lookup failed ({reason}). "
+            "It is rate-limited without an API key."
+        )
+    if source == "OpenAlex":
+        return (
+            f"OpenAlex lookup failed ({reason}). Anonymous search is rate-limited; "
+            "set OPENALEX_API_KEY for reliable access."
+        )
+    if source == "Crossref":
+        return f"Crossref lookup failed ({reason}). Try again shortly."
+    return f"{source} lookup failed ({reason})."
+
+
+def fetch_papers(
+    query: str,
+    use_semantic_scholar: bool = True,
+    use_openalex: bool = True,
+    use_crossref: bool = True,
+) -> tuple[list[dict], list[str]]:
+    """Return (papers, warnings); a failing source never breaks the other ones."""
     warnings: list[str] = []
     papers: list[dict] = []
 
-    try:
-        papers.extend(fetch_arxiv(query))
-    except Exception as exc:  # noqa: BLE001 - network errors are reported to the UI
-        logger.exception("arXiv retrieval failed")
-        warnings.append(f"arXiv lookup failed: {exc}")
-
+    jobs = [("arXiv", lambda: fetch_arxiv(query))]
     if use_semantic_scholar:
+        jobs.append(("Semantic Scholar", lambda: fetch_semantic_scholar(query)))
+    if use_openalex:
+        jobs.append(("OpenAlex", lambda: fetch_openalex(query)))
+    if use_crossref:
+        jobs.append(("Crossref", lambda: fetch_crossref(query)))
+
+    # The sources are independent, so run them concurrently. Iterating in
+    # SOURCE_ORDER keeps warnings and record order deterministic.
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        futures = {name: pool.submit(job) for name, job in jobs}
+    for name in SOURCE_ORDER:
+        future = futures.get(name)
+        if future is None:
+            continue
         try:
-            papers.extend(fetch_semantic_scholar(query))
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("Semantic Scholar retrieval failed")
-            warnings.append(
-                f"Semantic Scholar lookup failed ({exc}). It is rate-limited without an API key."
-            )
+            papers.extend(future.result())
+        except Exception as exc:  # noqa: BLE001 - network errors are reported to the UI
+            logger.exception("%s retrieval failed", name)
+            warnings.append(_failure_warning(name, exc))
 
     return deduplicate(papers), warnings

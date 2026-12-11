@@ -101,6 +101,7 @@ def create_app(config_object=Config) -> Flask:
             "arxiv_id": payload.get("arxiv_id"),
             "category": payload.get("category"),
             "citation_count": payload.get("citation_count"),
+            "lead_author_h_index": payload.get("lead_author_h_index"),
             "raw_json": {},
         }
 
@@ -120,6 +121,7 @@ def create_app(config_object=Config) -> Flask:
         info = embedder.status()
         info["arxiv_endpoint"] = Config.ARXIV_API_URL
         info["max_results"] = Config.RESULT_LIMIT
+        info["sources"] = list(retrieval.SOURCE_ORDER)
         return jsonify(info)
 
     # ------------------------------------------------------------------
@@ -199,9 +201,16 @@ def create_app(config_object=Config) -> Flask:
             return jsonify({"error": "Please enter a topic or paste an abstract (at least 3 characters)."}), 400
 
         started = time.perf_counter()
-        use_s2 = bool(data.get("use_semantic_scholar"))
+        use_s2 = bool(data.get("use_semantic_scholar", True))
+        use_openalex = bool(data.get("use_openalex", True))
+        use_crossref = bool(data.get("use_crossref", True))
         include_skipped = bool(data.get("include_skipped"))
-        fetched, warnings = retrieval.fetch_papers(query, use_semantic_scholar=use_s2)
+        fetched, warnings = retrieval.fetch_papers(
+            query,
+            use_semantic_scholar=use_s2,
+            use_openalex=use_openalex,
+            use_crossref=use_crossref,
+        )
 
         stored = []
         for paper in fetched:
@@ -212,7 +221,8 @@ def create_app(config_object=Config) -> Flask:
         results = rank_papers(query, stored, user["id"], include_skipped=include_skipped)
         database.log_search(user["id"], query, len(results), mode)
 
-        source_counts = dict(Counter(paper["source"] for paper in fetched))
+        source_counts = {name: 0 for name in retrieval.SOURCE_ORDER}
+        source_counts.update(Counter(paper["source"] for paper in fetched))
         return jsonify(
             {
                 "query": query,

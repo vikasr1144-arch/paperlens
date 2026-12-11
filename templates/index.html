@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PaperLens | Academic Paper Discovery</title>
-  <meta name="description" content="Semantic search over live arXiv papers with automated metadata validation. A research tool for finding, saving and organising academic literature." />
+  <meta name="description" content="Semantic search over live arXiv, Semantic Scholar, OpenAlex and Crossref papers with automated metadata validation. A research tool for finding, saving and organising academic literature." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet" />
@@ -51,7 +51,7 @@
           <button type="button" data-mode="topic" class="mode-btn active">Research topic</button>
           <button type="button" data-mode="abstract" class="mode-btn">Paste an abstract</button>
         </div>
-        <span class="workspace-note">Live arXiv index</span>
+        <span class="workspace-note">Live arXiv · Semantic Scholar · OpenAlex · Crossref</span>
       </div>
 
       <div class="search-row">
@@ -68,8 +68,16 @@
       <div class="workspace-row workspace-bottom">
         <div class="search-options">
           <label class="check">
-            <input id="opt-s2" type="checkbox" />
-            <span>Search Semantic Scholar</span>
+            <input id="opt-s2" type="checkbox" checked />
+            <span>Semantic Scholar</span>
+          </label>
+          <label class="check">
+            <input id="opt-openalex" type="checkbox" checked />
+            <span>OpenAlex</span>
+          </label>
+          <label class="check">
+            <input id="opt-crossref" type="checkbox" checked />
+            <span>Crossref</span>
           </label>
           <label class="check">
             <input id="opt-skipped" type="checkbox" />
@@ -141,7 +149,7 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <span>PaperLens</span>
-      <span>Metadata from arXiv and Semantic Scholar. Built with Flask and FastEmbed.</span>
+      <span>Metadata from arXiv, Semantic Scholar, OpenAlex and Crossref. Built with Flask and FastEmbed.</span>
     </div>
   </footer>
 

@@ -14,6 +14,12 @@ _TRUSTED_HOSTS = {
     "export.arxiv.org",
     "semanticscholar.org",
     "www.semanticscholar.org",
+    "openalex.org",
+    "www.openalex.org",
+    "api.openalex.org",
+    "crossref.org",
+    "www.crossref.org",
+    "api.crossref.org",
     "doi.org",
     "dx.doi.org",
 }

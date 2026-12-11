@@ -102,7 +102,8 @@ class EmbeddingService:
             "model": Config.EMBEDDING_MODEL if self.backend == "fastembed" else "HashingVectorizer (scikit-learn)",
             "dimensions": int(self.encode("test").shape[1]),
             "cache_key": self.model_id,
-            "semantic_scholar_enabled": bool(Config.S2_API_KEY),
+            "semantic_scholar_enabled": True,
+            "semantic_scholar_api_key": bool(Config.S2_API_KEY),
         }
 
 

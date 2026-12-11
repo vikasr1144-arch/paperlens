@@ -760,9 +760,70 @@ details[open] > summary .chevron {
   color: var(--border-strong);
 }
 
-.source-label {
+.source-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: #F9FAFB;
+  color: var(--muted);
+  padding: 1px 7px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.source-arxiv {
+  border-color: #FCA5A5;
+  background: #FEF2F2;
+  color: #991B1B;
+}
+
+.source-semantic-scholar {
+  border-color: #BFDBFE;
+  background: #EFF6FF;
+  color: #1E40AF;
+}
+
+.source-openalex {
+  border-color: #A7F3D0;
+  background: #ECFDF5;
+  color: #047857;
+}
+
+.source-crossref {
+  border-color: #FDE68A;
+  background: #FFFBEB;
+  color: #92400E;
+}
+
+.meta-metric {
   color: var(--text);
-  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.meta-sources {
+  font-variant-numeric: tabular-nums;
+}
+
+.meta-url {
+  min-width: 0;
+}
+
+.paper-url {
+  color: var(--accent);
+  font-size: 10.5px;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.paper-url:hover {
+  color: var(--accent-dark);
 }
 
 .score-track {
