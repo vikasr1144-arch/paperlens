@@ -32,9 +32,16 @@ class Config:
     ARXIV_API_URL = "https://export.arxiv.org/api/query"
     S2_API_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
     S2_API_KEY = os.getenv("S2_API_KEY", "")
+    OPENALEX_API_URL = "https://api.openalex.org/works"
+    OPENALEX_AUTHORS_API_URL = "https://api.openalex.org/authors"
+    OPENALEX_API_KEY = os.getenv("OPENALEX_API_KEY", "")
+    CROSSREF_API_URL = "https://api.crossref.org/works"
+    CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "student@example.edu")
     REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "20"))
     ARXIV_MAX_RESULTS = int(os.getenv("ARXIV_MAX_RESULTS", "20"))
     S2_MAX_RESULTS = int(os.getenv("S2_MAX_RESULTS", "10"))
+    OPENALEX_MAX_RESULTS = int(os.getenv("OPENALEX_MAX_RESULTS", "10"))
+    CROSSREF_MAX_RESULTS = int(os.getenv("CROSSREF_MAX_RESULTS", "10"))
 
     # Ranking weights: saved papers tune the ranking but never dominate the query.
     QUERY_WEIGHT = float(os.getenv("QUERY_WEIGHT", "0.8"))
