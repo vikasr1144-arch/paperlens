@@ -146,7 +146,7 @@ function setMode(mode, focus = true) {
 
 function setLoading(loading) {
   el('btn-search').disabled = loading;
-  el('search-button-label').textContent = loading ? 'Searching' : 'Search';
+  el('search-button-label').textContent = loading ? 'Searching...' : 'Search';
   el('search-icon').classList.toggle('is-spinning', loading);
 }
 
@@ -161,12 +161,14 @@ async function doSearch() {
     return;
   }
   setLoading(true);
-  switchView('discover');
-  el('empty-state').classList.add('hidden');
-  el('search-meta').classList.add('hidden');
-  el('results').innerHTML = Array(6).fill(skeletonHtml()).join('');
-
   try {
+    switchView('discover');
+    el('empty-state').classList.add('hidden');
+    el('search-meta').classList.add('hidden');
+    el('source-warning').classList.add('hidden');
+    el('source-warning').innerHTML = '';
+    el('results').innerHTML = Array(6).fill(skeletonHtml()).join('');
+
     const data = await api('/api/search', {
       method: 'POST',
       body: JSON.stringify({
@@ -181,15 +183,18 @@ async function doSearch() {
     state.results = data.results;
     state.meta = data.meta;
     renderMeta();
+    renderWarnings();
     renderResults();
     el('count-results').textContent = String(data.results.length);
     await Promise.all([loadLibrary(), loadHistory()]);
     renderLibrary();
     renderHistory();
-    if (data.meta.warnings.length) toast(data.meta.warnings[0], 'warn');
   } catch (error) {
     state.results = [];
+    state.meta = null;
     el('results').innerHTML = '';
+    el('source-warning').innerHTML = '';
+    el('source-warning').classList.add('hidden');
     el('empty-state').innerHTML = `<span class="empty-kicker">Search error</span>
       <h2>Could not complete the search</h2>
       <p>${escapeHtml(error.message)}</p>`;
@@ -198,6 +203,58 @@ async function doSearch() {
   } finally {
     setLoading(false);
   }
+}
+
+function warningPhrase(warning) {
+  if (typeof warning === 'string') return warning;
+  if (!warning || typeof warning !== 'object') return 'A source was unavailable';
+  const source = warning.source || 'A source';
+  if (warning.kind === 'rate_limit' || Number(warning.code) === 429) {
+    return `${source} rate-limited (429)`;
+  }
+  if (warning.kind === 'timeout') return `${source} timed out`;
+  if (warning.kind === 'connection') return `${source} could not connect`;
+  if (warning.code) return `${source} failed (${warning.code})`;
+  return `${source} was unavailable`;
+}
+
+function joinSourceNames(names) {
+  if (names.length <= 1) return names.join('');
+  if (names.length === 2) return `${names[0]} & ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')} & ${names[names.length - 1]}`;
+}
+
+function renderWarnings() {
+  const node = el('source-warning');
+  const meta = state.meta || {};
+  const warnings = meta.warnings || [];
+  if (!warnings.length) {
+    node.innerHTML = '';
+    node.classList.add('hidden');
+    return;
+  }
+
+  const failed = new Set(
+    warnings
+      .map((warning) => (warning && typeof warning === 'object' ? warning.source : ''))
+      .filter(Boolean),
+  );
+  const available = Array.isArray(meta.available_sources)
+    ? meta.available_sources.filter(Boolean)
+    : ['arXiv', 'Semantic Scholar', 'OpenAlex', 'Crossref']
+      .filter((name) => Number((meta.sources || {})[name] || 0) > 0 && !failed.has(name));
+
+  const reasons = warnings.map(warningPhrase).join('; ');
+  const outcome = available.length
+    ? `showing results from ${joinSourceNames(available)}`
+    : 'no results were returned';
+  const summary = `${reasons} — ${outcome}`;
+
+  node.innerHTML = `<div class="source-warning-icon" aria-hidden="true">!</div>
+    <div class="source-warning-body">
+      <p class="source-warning-title">${escapeHtml(summary)}</p>
+    </div>`;
+  node.classList.remove('hidden');
 }
 
 function renderMeta() {
@@ -213,9 +270,6 @@ function renderMeta() {
     `<span class="meta-item meta-sources">${escapeHtml(sources)}</span>`,
     `<span class="meta-item">${backendLabel} in ${meta.elapsed_ms} ms</span>`,
   ];
-  for (const warning of meta.warnings || []) {
-    items.push(`<span class="meta-item meta-warning">${escapeHtml(warning)}</span>`);
-  }
   el('search-meta').innerHTML = items.join('');
   el('search-meta').classList.remove('hidden');
 }
@@ -231,7 +285,7 @@ function sourceClass(source) {
 function metricText(value, formatter) {
   if (value === null || value === undefined || value === '') return 'N/A';
   const number = Number(value);
-  return Number.isFinite(number) ? formatter(number) : 'N/A';
+  return Number.isFinite(number) && number >= 0 ? formatter(number) : 'N/A';
 }
 
 function validationHtml(validation) {
@@ -250,6 +304,112 @@ function validationHtml(validation) {
       <ul class="validation-checks">${checks}</ul>
     </div>
   </details>`;
+}
+
+function abstractPreview(text, limit = 340) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return 'No abstract available.';
+  return clean.length > limit ? `${clean.slice(0, limit).trimEnd()}…` : clean;
+}
+
+function paperLink(paper) {
+  const direct = String(paper.url || '').trim();
+  if (direct) return direct;
+  const doi = String(paper.doi || '')
+    .trim()
+    .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '');
+  if (doi) return `https://doi.org/${doi}`;
+  if (paper.arxiv_id) return `https://arxiv.org/abs/${paper.arxiv_id}`;
+  const pdf = String(paper.pdf_url || '').trim();
+  return pdf;
+}
+
+function resultTableHtml(paper, index) {
+  const feedback = paper.feedback || {};
+  const score = Number(paper.score || 0);
+  const saved = feedback.action === 'save';
+  const skipped = feedback.action === 'skip';
+  const citations = metricText(paper.citation_count, (value) => value.toLocaleString());
+  const hIndex = metricText(paper.lead_author_h_index, (value) => value.toLocaleString());
+  const source = paper.source || 'Unknown';
+  const url = paperLink(paper);
+  const pdf = paper.pdf_url && paper.pdf_url !== paper.url ? paper.pdf_url : '';
+  const year = paper.year || 'N/A';
+  const venue = paper.category || 'Venue unavailable';
+  const title = escapeHtml(paper.title || 'Untitled paper');
+
+  const openAction = url
+    ? `<a class="action-btn action-open" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Open Paper ↗</a>`
+    : '';
+  const pdfAction = pdf
+    ? `<a class="action-btn action-pdf" href="${escapeHtml(pdf)}" target="_blank" rel="noopener noreferrer">PDF ↗</a>`
+    : '';
+
+  return `<table class="paper-table ${skipped ? 'is-skipped' : ''}" data-paper-id="${paper.id}">
+    <caption class="sr-only">Paper ${index + 1}: ${title}</caption>
+    <tbody>
+      <tr>
+        <th scope="row">Paper Title</th>
+        <td>
+          <div class="table-title-row">
+            ${url
+              ? `<a class="table-title-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${title}</a>`
+              : `<span class="table-title-text">${title}</span>`}
+            <span class="table-score"><span class="score-chip ${scoreClass(score)}">${score.toFixed(0)}%</span> match</span>
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <th scope="row">Authors</th>
+        <td>
+          <p class="table-authors">${authorsLine(paper.authors)}</p>
+          <span class="table-metric">Lead Author h-index: ${escapeHtml(hIndex)}</span>
+        </td>
+      </tr>
+      <tr>
+        <th scope="row">Source Platform</th>
+        <td><span class="source-badge ${sourceClass(source)}">${escapeHtml(source)}</span></td>
+      </tr>
+      <tr>
+        <th scope="row">Year &amp; Venue</th>
+        <td class="table-publication">${escapeHtml(year)}<span class="table-separator">·</span>${escapeHtml(venue)}</td>
+      </tr>
+      <tr>
+        <th scope="row">Paper Link</th>
+        <td>${url
+          ? `<a class="paper-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`
+          : '<span class="table-muted">Link unavailable</span>'}</td>
+      </tr>
+      <tr>
+        <th scope="row">Citations</th>
+        <td class="table-citations">${escapeHtml(citations)}</td>
+      </tr>
+      <tr>
+        <th scope="row">Verification</th>
+        <td>
+          <div class="table-flags">
+            ${validationHtml(paper.validation || { valid: false, checks: [] })}
+            ${saved ? '<span class="paper-flag">In library</span>' : ''}
+            ${skipped ? '<span class="paper-flag">Skipped before</span>' : ''}
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <th scope="row">Abstract</th>
+        <td><p class="abstract-preview">${escapeHtml(abstractPreview(paper.abstract))}</p></td>
+      </tr>
+      <tr class="paper-table-actions">
+        <td colspan="2">
+          <div class="table-actions">
+            ${openAction}
+            ${pdfAction}
+            <button type="button" class="action-btn save-action ${saved ? 'is-active' : ''}" data-act="save">${saved ? '★ Saved' : '☆ Save to Library'}</button>
+            <button type="button" class="action-btn skip-action ${skipped ? 'is-active' : ''}" data-act="skip">${skipped ? '✕ Skipped' : 'Skip'}</button>
+          </div>
+        </td>
+      </tr>
+    </tbody>
+  </table>`;
 }
 
 function cardHtml(paper, index, options = {}) {
@@ -317,7 +477,9 @@ function cardHtml(paper, index, options = {}) {
 }
 
 function renderResults() {
-  el('results').innerHTML = state.results.map((paper, index) => cardHtml(paper, index)).join('');
+  el('results').innerHTML = state.results
+    .map((paper, index) => resultTableHtml(paper, index))
+    .join('');
   if (state.results.length === 0) {
     el('empty-state').innerHTML = `<span class="empty-kicker">No matches</span>
       <h2>No papers found for this search</h2>

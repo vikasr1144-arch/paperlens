@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import xml.etree.ElementTree as ET
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlencode
 
 import requests
@@ -21,10 +21,25 @@ ARXIV_NS = "{http://arxiv.org/schemas/atom}"
 # Canonical display order used by source badges, counts and duplicate handling.
 SOURCE_ORDER = ("arXiv", "Semantic Scholar", "OpenAlex", "Crossref")
 _SOURCE_PRIORITY = {name: index for index, name in enumerate(SOURCE_ORDER)}
+_STRICT_TIMEOUT_SOURCES = frozenset(("Semantic Scholar", "OpenAlex", "Crossref"))
 _ARXIV_ID = re.compile(r"^(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})$", re.IGNORECASE)
 
 
-def _get(url: str, params: dict | None = None, headers: dict | None = None, safe: str = "") -> requests.Response:
+def _source_timeout(source: str) -> int:
+    return (
+        Config.SOURCE_TIMEOUT
+        if source in _STRICT_TIMEOUT_SOURCES
+        else Config.REQUEST_TIMEOUT
+    )
+
+
+def _get(
+    url: str,
+    params: dict | None = None,
+    headers: dict | None = None,
+    safe: str = "",
+    timeout: float | None = None,
+) -> requests.Response:
     query = urlencode(params, safe=safe) if params else ""
     full_url = f"{url}?{query}" if query else url
     response = requests.get(
@@ -33,7 +48,7 @@ def _get(url: str, params: dict | None = None, headers: dict | None = None, safe
             "User-Agent": "AcademicPaperRecommender/1.0 (mini-project; contact: student@example.edu)",
             **(headers or {}),
         },
-        timeout=Config.REQUEST_TIMEOUT,
+        timeout=timeout if timeout is not None else Config.REQUEST_TIMEOUT,
     )
     response.raise_for_status()
     return response
@@ -166,6 +181,7 @@ def fetch_semantic_scholar(query: str, limit: int | None = None) -> list[dict]:
             ),
         },
         headers=headers,
+        timeout=Config.SOURCE_TIMEOUT,
     )
     payload = response.json()
     papers = []
@@ -238,7 +254,11 @@ def _openalex_author_h_index(author_ids: list[str]) -> dict[str, int]:
     }
     if Config.OPENALEX_API_KEY:
         params["api_key"] = Config.OPENALEX_API_KEY
-    response = _get(Config.OPENALEX_AUTHORS_API_URL, params=params)
+    response = _get(
+        Config.OPENALEX_AUTHORS_API_URL,
+        params=params,
+        timeout=Config.SOURCE_TIMEOUT,
+    )
     payload = response.json()
     h_indexes: dict[str, int] = {}
     for author in payload.get("results") or []:
@@ -258,7 +278,11 @@ def fetch_openalex(query: str, limit: int | None = None) -> list[dict]:
     }
     if Config.OPENALEX_API_KEY:
         params["api_key"] = Config.OPENALEX_API_KEY
-    response = _get(Config.OPENALEX_API_URL, params=params)
+    response = _get(
+        Config.OPENALEX_API_URL,
+        params=params,
+        timeout=Config.SOURCE_TIMEOUT,
+    )
     payload = response.json()
 
     papers = []
@@ -358,6 +382,7 @@ def fetch_crossref(query: str, limit: int | None = None) -> list[dict]:
             ),
             "mailto": Config.CONTACT_EMAIL,
         },
+        timeout=Config.SOURCE_TIMEOUT,
     )
     payload = response.json()
     items = (payload.get("message") or {}).get("items") or []
@@ -448,30 +473,57 @@ def deduplicate(papers: list[dict]) -> list[dict]:
     return unique
 
 
-def _failure_reason(exc: Exception) -> str:
+def _failure_warning(source: str, exc: Exception) -> dict:
+    """Describe a provider failure without leaking exception internals to the UI."""
     response = getattr(exc, "response", None)
     status = getattr(response, "status_code", None)
-    if status:
-        return f"HTTP {status}"
-    message = str(exc).strip()
-    return message[:160] if message else exc.__class__.__name__
+    if status is not None:
+        if status == 429:
+            kind, message = "rate_limit", "Rate limit exceeded (HTTP 429)"
+        elif status in (401, 403):
+            kind, message = "http_error", f"Access denied (HTTP {status})"
+        elif 400 <= status < 500:
+            kind, message = "http_error", f"Request rejected (HTTP {status})"
+        else:
+            kind, message = "http_error", f"Provider error (HTTP {status})"
+        return {
+            "source": source,
+            "code": int(status),
+            "kind": kind,
+            "message": message,
+        }
+
+    if isinstance(exc, requests.Timeout):
+        return {
+            "source": source,
+            "code": None,
+            "kind": "timeout",
+            "message": f"Request timed out after {_source_timeout(source)} seconds",
+        }
+    if isinstance(exc, requests.ConnectionError):
+        return {
+            "source": source,
+            "code": None,
+            "kind": "connection",
+            "message": "Could not connect to the provider",
+        }
+
+    message = str(exc).strip()[:160] or exc.__class__.__name__
+    return {
+        "source": source,
+        "code": None,
+        "kind": "error",
+        "message": message,
+    }
 
 
-def _failure_warning(source: str, exc: Exception) -> str:
-    reason = _failure_reason(exc)
-    if source == "Semantic Scholar":
-        return (
-            f"Semantic Scholar lookup failed ({reason}). "
-            "It is rate-limited without an API key."
-        )
-    if source == "OpenAlex":
-        return (
-            f"OpenAlex lookup failed ({reason}). Anonymous search is rate-limited; "
-            "set OPENALEX_API_KEY for reliable access."
-        )
-    if source == "Crossref":
-        return f"Crossref lookup failed ({reason}). Try again shortly."
-    return f"{source} lookup failed ({reason})."
+def _fetch_source(name: str, fetcher) -> tuple[list[dict], dict | None]:
+    """Run one provider in isolation so failures stay local to that source."""
+    try:
+        return fetcher(), None
+    except Exception as exc:  # noqa: BLE001 - network errors are reported to the UI
+        logger.exception("%s retrieval failed", name)
+        return [], _failure_warning(name, exc)
 
 
 def fetch_papers(
@@ -479,9 +531,9 @@ def fetch_papers(
     use_semantic_scholar: bool = True,
     use_openalex: bool = True,
     use_crossref: bool = True,
-) -> tuple[list[dict], list[str]]:
+) -> tuple[list[dict], list[dict]]:
     """Return (papers, warnings); a failing source never breaks the other ones."""
-    warnings: list[str] = []
+    warnings: list[dict] = []
     papers: list[dict] = []
 
     jobs = [("arXiv", lambda: fetch_arxiv(query))]
@@ -492,18 +544,26 @@ def fetch_papers(
     if use_crossref:
         jobs.append(("Crossref", lambda: fetch_crossref(query)))
 
-    # The sources are independent, so run them concurrently. Iterating in
-    # SOURCE_ORDER keeps warnings and record order deterministic.
+    # Each source has its own try/except inside _fetch_source, so a 429 or
+    # timeout cannot cancel the other concurrent requests.
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-        futures = {name: pool.submit(job) for name, job in jobs}
-    for name in SOURCE_ORDER:
-        future = futures.get(name)
-        if future is None:
-            continue
-        try:
-            papers.extend(future.result())
-        except Exception as exc:  # noqa: BLE001 - network errors are reported to the UI
-            logger.exception("%s retrieval failed", name)
-            warnings.append(_failure_warning(name, exc))
+        futures = {
+            pool.submit(_fetch_source, name, job): name for name, job in jobs
+        }
+        for future in as_completed(futures):
+            name = futures[future]
+            try:
+                source_papers, warning = future.result()
+            except Exception as exc:  # noqa: BLE001 - last-resort isolation
+                logger.exception("%s retrieval wrapper failed", name)
+                source_papers, warning = [], _failure_warning(name, exc)
+            papers.extend(source_papers)
+            if warning:
+                warnings.append(warning)
 
+    warnings.sort(
+        key=lambda warning: _SOURCE_PRIORITY.get(
+            warning.get("source", ""), len(SOURCE_ORDER)
+        )
+    )
     return deduplicate(papers), warnings
