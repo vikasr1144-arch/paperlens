@@ -38,6 +38,8 @@ class Config:
     CROSSREF_API_URL = "https://api.crossref.org/works"
     CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "student@example.edu")
     REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "20"))
+    # Semantic Scholar, OpenAlex and Crossref allow 20 seconds for cold-start network delays.
+    SOURCE_TIMEOUT = int(os.getenv("SOURCE_TIMEOUT", "20"))
     ARXIV_MAX_RESULTS = int(os.getenv("ARXIV_MAX_RESULTS", "20"))
     S2_MAX_RESULTS = int(os.getenv("S2_MAX_RESULTS", "10"))
     OPENALEX_MAX_RESULTS = int(os.getenv("OPENALEX_MAX_RESULTS", "10"))

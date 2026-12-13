@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -26,11 +27,7 @@ _ARXIV_ID = re.compile(r"^(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})$", re.
 
 
 def _source_timeout(source: str) -> int:
-    return (
-        Config.SOURCE_TIMEOUT
-        if source in _STRICT_TIMEOUT_SOURCES
-        else Config.REQUEST_TIMEOUT
-    )
+    return 20 if source in _STRICT_TIMEOUT_SOURCES else Config.REQUEST_TIMEOUT
 
 
 def _get(
@@ -181,7 +178,7 @@ def fetch_semantic_scholar(query: str, limit: int | None = None) -> list[dict]:
             ),
         },
         headers=headers,
-        timeout=Config.SOURCE_TIMEOUT,
+        timeout=_source_timeout("Semantic Scholar"),
     )
     payload = response.json()
     papers = []
@@ -252,12 +249,14 @@ def _openalex_author_h_index(author_ids: list[str]) -> dict[str, int]:
         "per-page": len(author_ids),
         "mailto": Config.CONTACT_EMAIL,
     }
-    if Config.OPENALEX_API_KEY:
-        params["api_key"] = Config.OPENALEX_API_KEY
+    openalex_api_key = os.getenv("OPENALEX_API_KEY")
+    if openalex_api_key:
+        params["api_key"] = openalex_api_key
     response = _get(
         Config.OPENALEX_AUTHORS_API_URL,
         params=params,
-        timeout=Config.SOURCE_TIMEOUT,
+        headers={"User-Agent": "mailto:paperlens@example.com"},
+        timeout=_source_timeout("OpenAlex"),
     )
     payload = response.json()
     h_indexes: dict[str, int] = {}
@@ -276,12 +275,14 @@ def fetch_openalex(query: str, limit: int | None = None) -> list[dict]:
         "per-page": limit,
         "mailto": Config.CONTACT_EMAIL,
     }
-    if Config.OPENALEX_API_KEY:
-        params["api_key"] = Config.OPENALEX_API_KEY
+    openalex_api_key = os.getenv("OPENALEX_API_KEY")
+    if openalex_api_key:
+        params["api_key"] = openalex_api_key
     response = _get(
         Config.OPENALEX_API_URL,
         params=params,
-        timeout=Config.SOURCE_TIMEOUT,
+        headers={"User-Agent": "mailto:paperlens@example.com"},
+        timeout=_source_timeout("OpenAlex"),
     )
     payload = response.json()
 
@@ -352,7 +353,7 @@ def fetch_openalex(query: str, limit: int | None = None) -> list[dict]:
                 sorted(set(lead_author_by_external.values()))
             )
         except Exception:  # noqa: BLE001 - h-index lookup is an enrichment
-            logger.warning("OpenAlex lead-author h-index lookup failed", exc_info=True)
+            _log_provider_failure("OpenAlex", exc)
             h_indexes = {}
         for paper in papers:
             author_id = lead_author_by_external.get(paper["external_id"])
@@ -382,7 +383,8 @@ def fetch_crossref(query: str, limit: int | None = None) -> list[dict]:
             ),
             "mailto": Config.CONTACT_EMAIL,
         },
-        timeout=Config.SOURCE_TIMEOUT,
+        headers={"User-Agent": "mailto:paperlens@example.com"},
+        timeout=_source_timeout("Crossref"),
     )
     payload = response.json()
     items = (payload.get("message") or {}).get("items") or []
@@ -446,7 +448,6 @@ def fetch_crossref(query: str, limit: int | None = None) -> list[dict]:
 
 
 def deduplicate(papers: list[dict]) -> list[dict]:
-    """Keep one record per paper, preferring arXiv, then Semantic Scholar, OpenAlex, Crossref."""
     seen_ids: set[str] = set()
     seen_titles: set[str] = set()
     seen_dois: set[str] = set()
@@ -517,12 +518,35 @@ def _failure_warning(source: str, exc: Exception) -> dict:
     }
 
 
+def _log_provider_failure(source: str, exc: Exception) -> None:
+    """Log provider failures with enough detail for cold-start debugging."""
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    snippet = ""
+    if response is not None:
+        try:
+            snippet = (getattr(response, "text", "") or "")[:500]
+        except Exception:  # noqa: BLE001 - diagnostic logging must remain safe
+            snippet = ""
+
+    logging.warning(
+        "%s retrieval failed: exception_class=%s, HTTP status=%s, response_snippet=%r",
+        source,
+        exc.__class__.__name__,
+        status if status is not None else "N/A",
+        snippet,
+    )
+
+
 def _fetch_source(name: str, fetcher) -> tuple[list[dict], dict | None]:
     """Run one provider in isolation so failures stay local to that source."""
     try:
         return fetcher(), None
     except Exception as exc:  # noqa: BLE001 - network errors are reported to the UI
-        logger.exception("%s retrieval failed", name)
+        if name in _STRICT_TIMEOUT_SOURCES:
+            _log_provider_failure(name, exc)
+        else:
+            logger.exception("%s retrieval failed", name)
         return [], _failure_warning(name, exc)
 
 
@@ -555,7 +579,10 @@ def fetch_papers(
             try:
                 source_papers, warning = future.result()
             except Exception as exc:  # noqa: BLE001 - last-resort isolation
-                logger.exception("%s retrieval wrapper failed", name)
+                if name in _STRICT_TIMEOUT_SOURCES:
+                    _log_provider_failure(name, exc)
+                else:
+                    logger.exception("%s retrieval wrapper failed", name)
                 source_papers, warning = [], _failure_warning(name, exc)
             papers.extend(source_papers)
             if warning:
