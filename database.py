@@ -19,12 +19,16 @@ _PAPER_COLUMNS = (
     "abstract",
     "year",
     "source",
+    "source_badges",
     "url",
     "pdf_url",
     "doi",
     "arxiv_id",
     "category",
     "citation_count",
+    "lead_author_h_index",
+    "is_free",
+    "oa_url",
     "raw_json",
 )
 
@@ -44,6 +48,18 @@ def init_db(path: str | None = None) -> None:
     conn = connect_db(path or Config.DATABASE)
     try:
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        # Lightweight migration for databases created before this column existed.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(papers)")}
+        if "lead_author_h_index" not in columns:
+            conn.execute("ALTER TABLE papers ADD COLUMN lead_author_h_index INTEGER")
+        if "is_free" not in columns:
+            conn.execute("ALTER TABLE papers ADD COLUMN is_free INTEGER NOT NULL DEFAULT 0")
+        if "oa_url" not in columns:
+            conn.execute("ALTER TABLE papers ADD COLUMN oa_url TEXT")
+        if "source_badges" not in columns:
+            conn.execute(
+                "ALTER TABLE papers ADD COLUMN source_badges TEXT NOT NULL DEFAULT '[]'"
+            )
         conn.commit()
     finally:
         conn.close()
@@ -72,6 +88,20 @@ def paper_from_row(row: sqlite3.Row | None) -> dict | None:
         data["authors"] = json.loads(data.get("authors") or "[]")
     except (TypeError, ValueError):
         data["authors"] = []
+    try:
+        badges = json.loads(data.get("source_badges") or "[]")
+    except (TypeError, ValueError):
+        badges = []
+    if not isinstance(badges, list) or not badges:
+        badges = [data.get("source") or "Unknown"]
+    data["source_badges"] = [str(badge) for badge in badges if badge]
+    h_index = data.get("lead_author_h_index")
+    try:
+        h_index = int(h_index) if h_index is not None else None
+    except (TypeError, ValueError):
+        h_index = None
+    data["lead_author_h_index"] = h_index if h_index is not None and h_index >= 0 else None
+    data["is_free"] = bool(data.get("is_free"))
     return data
 
 
@@ -98,8 +128,8 @@ def upsert_paper(paper: dict, model_id: str) -> int:
     values = []
     for column in _PAPER_COLUMNS:
         value = paper.get(column)
-        if column in ("authors", "raw_json"):
-            value = json.dumps(value or ([] if column == "authors" else {}))
+        if column in ("authors", "source_badges", "raw_json"):
+            value = json.dumps(value or ([] if column in ("authors", "source_badges") else {}))
         values.append(value)
 
     existing = db.execute(
@@ -108,7 +138,13 @@ def upsert_paper(paper: dict, model_id: str) -> int:
     ).fetchone()
 
     if existing:
-        changes = ", ".join(f"{column} = ?" for column in _PAPER_COLUMNS)
+        # Keep a previously known metric when a source temporarily omits it
+        # (for example, an OpenAlex h-index enrichment request fails).
+        preserved = {"citation_count", "lead_author_h_index"}
+        changes = ", ".join(
+            f"{column} = COALESCE(?, {column})" if column in preserved else f"{column} = ?"
+            for column in _PAPER_COLUMNS
+        )
         params = list(values)
         # A changed embedding model invalidates the cached vector.
         if existing["embedding_model"] != model_id:

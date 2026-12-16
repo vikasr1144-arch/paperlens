@@ -99,8 +99,15 @@ def recommendation_reason(
     source: str,
     profile_boost: float = 0.0,
     was_skipped: bool = False,
+    *,
+    semantic_score: float | None = None,
+    citations: int | None = None,
 ) -> str:
-    parts = [f"{score:.0f}% semantic match"]
+    parts = [f"{score:.0f}% ranking score"]
+    if semantic_score is not None:
+        parts.append(f"{semantic_score:.0f}% semantic relevance")
+    if citations:
+        parts.append(f"{citations:,} citations")
     parts.append(
         f"Verified {source} source" if validation["valid"] else "Metadata needs review"
     )

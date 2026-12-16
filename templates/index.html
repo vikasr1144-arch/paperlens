@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PaperLens | Academic Paper Discovery</title>
-  <meta name="description" content="Semantic search over live arXiv, Semantic Scholar, OpenAlex and Crossref papers with automated metadata validation. A research tool for finding, saving and organising academic literature." />
+  <meta name="description" content="Semantic search over live arXiv, Semantic Scholar, OpenAlex, Crossref, DBLP, Europe PMC, DOAJ and PubMed papers with automated metadata validation. A research tool for finding, saving and organising academic literature." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet" />
@@ -51,7 +51,7 @@
           <button type="button" data-mode="topic" class="mode-btn active">Research topic</button>
           <button type="button" data-mode="abstract" class="mode-btn">Paste an abstract</button>
         </div>
-        <span class="workspace-note">Live arXiv · Semantic Scholar · OpenAlex · Crossref</span>
+        <span class="workspace-note">Live arXiv · Semantic Scholar · OpenAlex · Crossref · DBLP · Europe PMC · DOAJ · PubMed</span>
       </div>
 
       <div class="search-row">
@@ -67,17 +67,37 @@
 
       <div class="workspace-row workspace-bottom">
         <div class="search-options">
+          <label class="check" title="arXiv is always queried">
+            <input id="opt-arxiv" type="checkbox" checked disabled />
+            <span id="label-arxiv">arXiv</span>
+          </label>
           <label class="check">
             <input id="opt-s2" type="checkbox" checked />
-            <span>Semantic Scholar</span>
+            <span id="label-s2">Semantic Scholar</span>
           </label>
           <label class="check">
             <input id="opt-openalex" type="checkbox" checked />
-            <span>OpenAlex</span>
+            <span id="label-openalex">OpenAlex</span>
           </label>
           <label class="check">
             <input id="opt-crossref" type="checkbox" checked />
-            <span>Crossref</span>
+            <span id="label-crossref">Crossref</span>
+          </label>
+          <label class="check">
+            <input id="opt-dblp" type="checkbox" checked />
+            <span id="label-dblp">DBLP</span>
+          </label>
+          <label class="check">
+            <input id="opt-europepmc" type="checkbox" checked />
+            <span id="label-europepmc">Europe PMC</span>
+          </label>
+          <label class="check">
+            <input id="opt-doaj" type="checkbox" checked />
+            <span id="label-doaj">DOAJ</span>
+          </label>
+          <label class="check">
+            <input id="opt-pubmed" type="checkbox" checked />
+            <span id="label-pubmed">PubMed</span>
           </label>
           <label class="check">
             <input id="opt-skipped" type="checkbox" />
@@ -108,6 +128,7 @@
 
     <nav class="tabs" role="tablist" aria-label="Views">
       <button type="button" data-view="discover" class="view-tab active" role="tab">Discover <span id="count-results" class="tab-count">0</span></button>
+      <button type="button" data-view="path" class="view-tab" role="tab">Reading Path</button>
       <button type="button" data-view="library" class="view-tab" role="tab">Saved Library <span id="count-library" class="tab-count">0</span></button>
       <button type="button" data-view="history" class="view-tab" role="tab">History</button>
     </nav>
@@ -115,12 +136,54 @@
     <section id="view-discover" class="view-panel">
       <div id="search-meta" class="search-meta hidden"></div>
       <div id="source-warning" class="source-warning hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+      <div id="graph-summary" class="graph-summary hidden"></div>
+      <div id="topic-map-panel" class="topic-map-panel hidden">
+        <div class="topic-map-header">
+          <div>
+            <span class="panel-kicker">Topic landscape</span>
+            <h2 class="topic-map-title">Topic Map</h2>
+          </div>
+          <span id="topic-map-method" class="topic-map-method"></span>
+        </div>
+        <div id="topic-map" class="topic-map" role="img" aria-label="Two-dimensional map of paper topics"></div>
+      </div>
+      <div id="results-toolbar" class="results-toolbar hidden">
+        <div id="access-tabs" class="access-tabs" role="group" aria-label="Filter by access">
+          <button type="button" class="access-tab active" data-access="all">All Papers <span id="count-all" class="tab-count">0</span></button>
+          <button type="button" class="access-tab" data-access="free">Free / Open Access <span id="count-free" class="tab-count">0</span></button>
+          <button type="button" class="access-tab" data-access="paid">Paid / Paywalled <span id="count-paid" class="tab-count">0</span></button>
+        </div>
+        <div class="results-controls">
+          <label class="split-toggle">
+            <input id="opt-split" type="checkbox" />
+            <span>Split Free / Paid</span>
+          </label>
+          <label class="sort-control">
+            <span>Sort</span>
+            <select id="sort-mode">
+              <option value="ranked">Top Cited &amp; Relevant</option>
+              <option value="citations">Highest Citations Only</option>
+              <option value="semantic">Semantic Relevance</option>
+            </select>
+          </label>
+        </div>
+      </div>
       <div id="results" class="results-list"></div>
       <div id="empty-state" class="empty-state">
         <span class="empty-kicker">Academic index</span>
         <h2>Search the literature</h2>
-        <p>Enter a research topic or paste an abstract. PaperLens retrieves live papers, ranks them by semantic similarity and checks their metadata before presenting them.</p>
+        <p>Enter a research topic or paste an abstract. PaperLens retrieves live papers, ranks them by relevance and citation impact, checks their metadata, and builds topic and reading-path views.</p>
       </div>
+    </section>
+
+    <section id="view-path" class="view-panel hidden">
+      <div class="path-intro">
+        <span class="panel-kicker">Tiered study sequence</span>
+        <h2 class="path-title">Reading Path</h2>
+        <p>Three ordered stages take you from foundational surveys to core methods and recent state-of-the-art work. Run a search to generate a path.</p>
+      </div>
+      <div id="reading-path" class="reading-path"></div>
+      <div id="reading-path-empty" class="empty-state empty-state-compact">No reading path yet. Run a search from Discover.</div>
     </section>
 
     <section id="view-library" class="view-panel hidden">
@@ -150,7 +213,7 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <span>PaperLens</span>
-      <span>Metadata from arXiv, Semantic Scholar, OpenAlex and Crossref. Built with Flask and FastEmbed.</span>
+      <span>Metadata from arXiv, Semantic Scholar, OpenAlex, Crossref, DBLP, Europe PMC, DOAJ and PubMed. Built with Flask and FastEmbed.</span>
     </div>
   </footer>
 
@@ -182,6 +245,7 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
   <script src="/static/js/app.js" defer></script>
 </body>
 </html>

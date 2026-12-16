@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 
 import numpy as np
 from sklearn.metrics.pairwise import cosine_similarity
@@ -19,6 +20,14 @@ logger = logging.getLogger(__name__)
 def _unit(vector: np.ndarray) -> np.ndarray:
     norm = float(np.linalg.norm(vector))
     return vector / norm if norm > 0 else vector
+
+
+def _clean_h_index(value) -> int | None:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 0 else None
 
 
 def rank_papers(
@@ -89,19 +98,57 @@ def rank_papers(
     )
 
     results = []
+    candidates = []
     for paper, query_score, profile_score in zip(papers, query_scores, profile_scores):
         feedback = feedback_map.get(paper["id"])
         if feedback and feedback["action"] == "skip" and not include_skipped:
             continue
+        candidates.append((paper, float(query_score), float(profile_score), feedback))
 
+    if not candidates:
+        return []
+
+    # Log-normalised citation impact plus a small lead-author h-index boost.
+    # Maxima are computed over the current result set, so ranking is stable
+    # regardless of absolute citation scale.
+    citation_values = [
+        max(0, int(paper.get("citation_count") or 0))
+        for paper, *_ in candidates
+    ]
+    h_index_values = [
+        max(0, int(_clean_h_index(paper.get("lead_author_h_index")) or 0))
+        for paper, *_ in candidates
+    ]
+    max_citations = max(citation_values, default=0)
+    max_h_index = max(h_index_values, default=0)
+
+    for paper, query_score, profile_score, feedback in candidates:
+        citations = max(0, int(paper.get("citation_count") or 0))
+        clean_h_index = _clean_h_index(paper.get("lead_author_h_index"))
+        h_index = clean_h_index if clean_h_index is not None else 0
+        semantic_score = float(np.clip(query_score, 0.0, 1.0))
+        citation_norm = (
+            math.log1p(citations) / math.log1p(max_citations)
+            if max_citations > 0
+            else 0.0
+        )
+        h_index_norm = (
+            math.log1p(h_index) / math.log1p(max_h_index)
+            if max_h_index > 0
+            else 0.0
+        )
+        citation_score = float(
+            (1.0 - Config.H_INDEX_BOOST_WEIGHT) * citation_norm
+            + Config.H_INDEX_BOOST_WEIGHT * h_index_norm
+        )
         final_score = (
-            Config.QUERY_WEIGHT * float(query_score)
-            + Config.PROFILE_WEIGHT * float(profile_score)
-            if profile_vector is not None
-            else float(query_score)
+            Config.CITATION_WEIGHT * citation_score
+            + Config.SEMANTIC_WEIGHT * semantic_score
         )
         if feedback and feedback["action"] == "skip":
             final_score -= Config.SKIP_PENALTY
+        if paper.get("is_stub"):
+            final_score -= Config.STUB_PENALTY
         final_score = float(np.clip(final_score, 0.0, 1.0))
 
         validation = validate_metadata(paper)
@@ -110,8 +157,15 @@ def rank_papers(
         presentation.update(
             {
                 "score": round(final_score * 100, 1),
-                "query_score": round(float(query_score) * 100, 1),
-                "profile_score": round(float(profile_score) * 100, 1),
+                "final_score": round(final_score, 4),
+                "semantic_score": round(semantic_score * 100, 1),
+                "citation_score": round(citation_score * 100, 1),
+                "query_score": round(query_score * 100, 1),
+                "profile_score": round(profile_score * 100, 1),
+                "citation_count": citations,
+                "lead_author_h_index": clean_h_index,
+                "is_free": bool(paper.get("is_free")),
+                "is_stub": bool(paper.get("is_stub")),
                 "validation": validation,
                 "reason": recommendation_reason(
                     final_score * 100,
@@ -119,6 +173,8 @@ def rank_papers(
                     paper["source"],
                     float(profile_score) if profile_vector is not None else 0.0,
                     bool(feedback and feedback["action"] == "skip"),
+                    semantic_score=semantic_score * 100,
+                    citations=citations,
                 ),
                 "feedback": feedback,
             }
@@ -127,8 +183,9 @@ def rank_papers(
 
     results.sort(
         key=lambda item: (
-            item["score"],
+            item["final_score"],
             item.get("citation_count") or 0,
+            item.get("semantic_score") or 0,
             item.get("year") or 0,
         ),
         reverse=True,
